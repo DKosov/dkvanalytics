@@ -92,7 +92,7 @@ def _connect() -> Any:
     url = _database_url()
     if not url:
         raise RuntimeError("DATABASE_URL is not set")
-    return psycopg.connect(url)
+    return psycopg.connect(url, connect_timeout=8)
 
 
 def _ensure_schema(conn: Any) -> None:
@@ -106,7 +106,10 @@ def _ensure_schema(conn: Any) -> None:
         for path in files:
             if path.name in done:
                 continue
-            cur.execute(path.read_text())
+            for statement in path.read_text().split(";"):
+                sql = statement.strip()
+                if sql:
+                    cur.execute(sql)
             cur.execute("insert into schema_migrations (name) values (%s)", (path.name,))
     conn.commit()
 

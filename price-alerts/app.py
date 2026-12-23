@@ -28,9 +28,17 @@ PRIVATE_HEADERS = {"Cache-Control": "private, no-store"}
 app = FastAPI(title="Price alerts")
 book = PriceBook()
 margins = MarginBook()
-engine = AlertEngine(book, margins)
+_engine: AlertEngine | None = None
+_store_error = ""
 _lock = asyncio.Lock()
 _last_refresh = 0.0
+
+
+def alert_engine() -> AlertEngine:
+    global _engine
+    if _engine is None:
+        _engine = AlertEngine(book, margins)
+    return _engine
 
 
 @app.middleware("http")
@@ -55,24 +63,32 @@ async def bind_viewer(request: Request, call_next: Any) -> Response:
 
 
 async def _refresh(force: bool = False) -> None:
-    global _last_refresh
+    global _last_refresh, _store_error
     async with _lock:
-        engine.load()
+        engine = alert_engine()
+        try:
+            engine.load()
+            _store_error = ""
+        except Exception as exc:
+            _store_error = str(exc)[:200] or "could not load saved alerts"
         now = time.monotonic()
         if force or now - _last_refresh >= PRICE_TTL_S or not book.quotes:
             await refresh(book)
             addresses = engine.watched_addresses()
             if addresses:
                 await refresh_margins(margins, addresses)
-            engine.evaluate()
-            engine.save()
+            if not _store_error:
+                engine.evaluate()
+                engine.save()
             _last_refresh = time.monotonic()
 
 
 def _state() -> dict[str, Any]:
-    payload = engine.snapshot()
+    payload = alert_engine().snapshot()
     payload["venues"] = [{"id": venue, "label": VENUE_LABELS[venue]} for venue in VENUES]
     payload["catalog"] = book.catalog()
+    if _store_error:
+        payload["error"] = "; ".join(part for part in (payload.get("error"), _store_error) if part)
     return payload
 
 
@@ -84,8 +100,21 @@ def _rule_id(rule_id: str) -> str:
 
 @app.get("/api/state")
 async def api_state() -> dict[str, Any]:
-    await _refresh()
-    return _state()
+    try:
+        await _refresh()
+        return _state()
+    except Exception as exc:
+        await refresh(book)
+        return {
+            "updated_ms": book.updated_ms,
+            "error": str(exc)[:200] or book.error or "could not load saved alerts",
+            "address": "",
+            "margin": None,
+            "rules": [],
+            "alerts": [],
+            "venues": [{"id": venue, "label": VENUE_LABELS[venue]} for venue in VENUES],
+            "catalog": book.catalog(),
+        }
 
 
 @app.get("/api/prices")
@@ -115,11 +144,12 @@ async def api_margin_get(address: str = "") -> dict[str, Any]:
 @app.post("/api/margin")
 async def api_margin_post(request: Request) -> dict[str, Any]:
     payload = await _body(request)
+    alert_engine().load()
     try:
-        watched = engine.watch(str(payload.get("address") or ""))
+        watched = alert_engine().watch(str(payload.get("address") or ""))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    engine.save()
+    alert_engine().save()
     return await api_margin_get(watched)
 
 
@@ -140,6 +170,7 @@ async def api_stream() -> StreamingResponse:
 
 @app.get("/api/rules/export")
 async def api_export() -> Response:
+    engine = alert_engine()
     engine.load()
     data = json.dumps(engine.export_rules(), indent=2).encode("utf-8")
     return Response(
@@ -154,6 +185,7 @@ async def api_export() -> Response:
 
 @app.post("/api/stop")
 async def api_stop() -> dict[str, bool]:
+    engine = alert_engine()
     engine.load()
     engine.stop()
     return {"ok": True}
@@ -162,6 +194,7 @@ async def api_stop() -> dict[str, bool]:
 @app.post("/api/activate")
 async def api_activate() -> dict[str, bool]:
     await _refresh(force=True)
+    engine = alert_engine()
     engine.activate()
     engine.save()
     return {"ok": True}
@@ -172,6 +205,7 @@ async def api_import(request: Request) -> dict[str, Any]:
     payload = await _body(request)
     await _refresh()
     try:
+        engine = alert_engine()
         imported = engine.import_rules(payload, replace=bool(payload.get("replace", True)))
         engine.evaluate()
         engine.save()
@@ -182,6 +216,7 @@ async def api_import(request: Request) -> dict[str, Any]:
 
 @app.post("/api/rules/{rule_id}/stop")
 async def api_rule_stop(rule_id: str) -> dict[str, bool]:
+    engine = alert_engine()
     engine.load()
     try:
         engine.stop(_rule_id(rule_id))
@@ -194,6 +229,7 @@ async def api_rule_stop(rule_id: str) -> dict[str, bool]:
 async def api_rule_activate(rule_id: str) -> dict[str, bool]:
     await _refresh(force=True)
     try:
+        engine = alert_engine()
         engine.activate(_rule_id(rule_id))
         engine.save()
     except KeyError as exc:
@@ -206,6 +242,7 @@ async def api_add_rule(request: Request) -> dict[str, Any]:
     payload = await _body(request)
     await _refresh()
     try:
+        engine = alert_engine()
         rule = engine.add(payload)
         engine.evaluate()
         engine.save()
@@ -216,6 +253,7 @@ async def api_add_rule(request: Request) -> dict[str, Any]:
 
 @app.delete("/api/rules/{rule_id}")
 async def api_delete_rule(rule_id: str) -> dict[str, bool]:
+    engine = alert_engine()
     engine.load()
     try:
         engine.remove(_rule_id(rule_id))
