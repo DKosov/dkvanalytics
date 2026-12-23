@@ -44,3 +44,6 @@ data/
 # Hosted price-alert local state
 price-alerts/.data/
 price-alerts/.venv/
+price-alerts/.pglite/
+price-alerts/node_modules/
+price-alerts/.next/
