@@ -3,6 +3,8 @@ import { MARGIN_VENUES, normalizeAddress, shortAddress, getMargin, marginSnapsho
 import { VENUES, price, resolveKey } from "./prices.js";
 import { loadStore, saveStore } from "./store.js";
 
+const MAX_RULES = 100;
+const ID_RE = /^[a-f0-9]{10}$/;
 const FIELDS = new Set(["mark", "last", "mid", "usage"]);
 const OPS = new Set(["above", "below"]);
 const KINDS = new Set(["price", "spread", "margin"]);
@@ -71,6 +73,7 @@ export function watchedAddresses(engine) {
 }
 
 export async function addRule(engine, payload) {
+  if (engine.rules.length >= MAX_RULES) throw new Error("too many rules");
   const rule = parseRule(payload);
   if (rule.kind === "margin") {
     if (!engine.address) engine.address = rule.address;
@@ -99,6 +102,7 @@ export function exportRules(engine) {
 export async function importRules(engine, payload, replace = true) {
   const rows = payload.rules;
   if (!Array.isArray(rows)) throw new Error("import needs a rules list");
+  if (rows.length > MAX_RULES) throw new Error("too many rules");
   const imported = [];
   for (const row of rows) {
     if (!row || typeof row !== "object") throw new Error("each imported rule must be an object");
@@ -278,6 +282,12 @@ function formatNum(value) {
   return Number(value).toPrecision(6).replace(/\.?0+$/, "");
 }
 
+function finiteThreshold(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || Math.abs(number) > 1e12) throw new Error("threshold must be a finite number");
+  return number;
+}
+
 function parseRule(payload) {
   const kind = String(payload.kind || "price");
   let field = String(payload.field || (kind === "margin" ? "usage" : "mark"));
@@ -293,7 +303,7 @@ function parseRule(payload) {
   if (kind === "price" && !venues.length) throw new Error("pick at least one venue");
   if (kind === "margin" && !venues.length) throw new Error("pick Hyperliquid and/or Lighter");
   let address = "";
-  let ticker = String(payload.ticker || "").trim();
+  let ticker = String(payload.ticker || "").trim().slice(0, 80);
   if (kind === "margin") {
     address = normalizeAddress(String(payload.address || ticker));
     ticker = `${shortAddress(address)} margin`;
@@ -302,13 +312,13 @@ function parseRule(payload) {
     throw new Error("ticker is required");
   }
   return {
-    id: String(payload.id || newId()),
+    id: ID_RE.test(String(payload.id || "")) ? String(payload.id) : newId(),
     ticker,
     kind,
     venues,
     field,
     op,
-    threshold: Number(payload.threshold),
+    threshold: finiteThreshold(payload.threshold),
     mode,
     enabled: payload.enabled === undefined ? true : Boolean(payload.enabled),
     address,
