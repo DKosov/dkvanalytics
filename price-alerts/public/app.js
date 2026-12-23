@@ -1,3 +1,6 @@
+import { getJson, sendJson } from "./api.js";
+import { VENUE_LABELS, esc, fmt, fmtPct, fmtUsd, formatUtc } from "./format.js";
+
 const tickerInput = document.getElementById("ticker");
 const board = document.getElementById("board");
 const tickers = document.getElementById("tickers");
@@ -8,19 +11,15 @@ const errorEl = document.getElementById("error");
 const clock = document.getElementById("clock");
 const kindEl = document.getElementById("kind");
 const form = document.getElementById("rule-form");
-
-const VENUE_LABELS = {
-  arcus: "Arcus",
-  hyperliquid: "Hyperliquid",
-  xyz: "Hyperliquid xyz",
-  lighter: "Lighter",
-};
-
 const addressInput = document.getElementById("address");
 const marginBoard = document.getElementById("margin-board");
 
 let state = { catalog: [], rules: [], alerts: [], venues: [], address: "", margin: null };
 let localError = "";
+let seenAlerts = new Set();
+let primed = false;
+let ringTimer = 0;
+let lastNotifyMs = 0;
 
 function showError(message) {
   localError = message || "";
@@ -30,29 +29,6 @@ function showError(message) {
   } else if (!state.error) {
     errorEl.classList.add("hidden");
   }
-}
-let seenAlerts = new Set();
-let primed = false;
-let ringTimer = 0;
-let lastNotifyMs = 0;
-
-function esc(value) {
-  return String(value ?? "").replace(/[&<>"']/g, (char) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;",
-  }[char]));
-}
-
-function fmt(value) {
-  if (value === null || value === undefined) return "—";
-  const number = Number(value);
-  if (!Number.isFinite(number)) return "—";
-  if (Math.abs(number) >= 100) return number.toFixed(2);
-  if (Math.abs(number) >= 1) return number.toFixed(4);
-  return number.toFixed(6);
 }
 
 function selectedTicker() {
@@ -96,20 +72,6 @@ function renderBoard() {
 
 function renderCatalog() {
   tickers.innerHTML = state.catalog.map((item) => `<option value="${esc(item.key)}"></option>`).join("");
-}
-
-function fmtUsd(value) {
-  if (value === null || value === undefined) return "—";
-  const number = Number(value);
-  if (!Number.isFinite(number)) return "—";
-  return number.toLocaleString(undefined, { maximumFractionDigits: 2 });
-}
-
-function fmtPct(value) {
-  if (value === null || value === undefined) return "—";
-  const number = Number(value);
-  if (!Number.isFinite(number)) return "—";
-  return `${number.toFixed(2)}%`;
 }
 
 function renderMargin() {
@@ -186,12 +148,11 @@ function renderAlerts() {
     return;
   }
   alertsEl.innerHTML = [...state.alerts].reverse().map((alert) => {
-    const when = new Date(alert.time_ms).toISOString().replace("T", " ").replace("Z", " UTC");
     return `<div class="alert">
       <div>
         <strong>${esc(alert.ticker)}</strong>
         <div>${esc(alert.message)}</div>
-        <span>${when}</span>
+        <span>${formatUtc(alert.time_ms)}</span>
       </div>
     </div>`;
   }).join("");
@@ -256,9 +217,7 @@ function syncRinging() {
 
 function applyState(next) {
   state = next;
-  clock.textContent = next.updated_ms
-    ? `updated ${new Date(next.updated_ms).toISOString().replace("T", " ").replace("Z", " UTC")}`
-    : "waiting for prices";
+  clock.textContent = next.updated_ms ? `updated ${formatUtc(next.updated_ms)}` : "waiting for prices";
   if (next.error) {
     errorEl.textContent = next.error;
     errorEl.classList.remove("hidden");
@@ -347,12 +306,7 @@ document.getElementById("import-file").addEventListener("change", async (event) 
     const payload = JSON.parse(await file.text());
     const body = Array.isArray(payload) ? { rules: payload } : payload;
     body.replace = document.getElementById("replace-rules").checked;
-    const response = await fetch("/api/rules/import", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const result = await response.json();
+    const { response, payload: result } = await sendJson("/api/rules/import", "POST", body);
     if (!response.ok) {
       showError(result.error || "Could not import rules");
     } else {
@@ -365,12 +319,9 @@ document.getElementById("import-file").addEventListener("change", async (event) 
 
 document.getElementById("margin-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const response = await fetch("/api/margin", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ address: addressInput.value.trim() }),
+  const { response, payload: body } = await sendJson("/api/margin", "POST", {
+    address: addressInput.value.trim(),
   });
-  const body = await response.json();
   if (!response.ok) {
     showError(body.error || "Could not check margin");
     return;
@@ -393,12 +344,7 @@ document.getElementById("margin-rule-form").addEventListener("submit", async (ev
     threshold: Number(document.getElementById("margin-threshold").value),
     mode: document.getElementById("margin-mode").value,
   };
-  const response = await fetch("/api/rules", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const body = await response.json();
+  const { response, payload: body } = await sendJson("/api/rules", "POST", payload);
   if (!response.ok) {
     showError(body.error || "Could not arm margin alert");
   } else {
@@ -421,12 +367,7 @@ form.addEventListener("submit", async (event) => {
     threshold: Number(document.getElementById("threshold").value),
     mode: document.getElementById("mode").value,
   };
-  const response = await fetch("/api/rules", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const body = await response.json();
+  const { response, payload: body } = await sendJson("/api/rules", "POST", payload);
   if (!response.ok) {
     showError(body.error || "Could not arm alert");
   } else {
@@ -438,22 +379,16 @@ syncKind();
 
 async function pullState() {
   try {
-    const response = await fetch("/api/state");
-    const text = await response.text();
-    let payload;
-    try {
-      payload = JSON.parse(text);
-    } catch (err) {
-      showError(`Could not load prices (${response.status})`);
-      return;
-    }
+    const { response, payload } = await getJson("/api/state");
     if (!response.ok) {
       showError(payload.error || "Could not load prices");
       return;
     }
     applyState(payload);
   } catch (err) {
-    showError("Could not load prices");
+    showError(err.message && err.message.startsWith("Could not load prices")
+      ? err.message
+      : "Could not load prices");
   }
 }
 
