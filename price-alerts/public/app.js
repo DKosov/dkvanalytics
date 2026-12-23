@@ -95,7 +95,7 @@ function renderBoard() {
 }
 
 function renderCatalog() {
-  tickers.innerHTML = state.catalog.map((item) => `<option value="${item.key}"></option>`).join("");
+  tickers.innerHTML = state.catalog.map((item) => `<option value="${esc(item.key)}"></option>`).join("");
 }
 
 function fmtUsd(value) {
@@ -173,8 +173,8 @@ function renderRules() {
         <div>${status}</div>
       </div>
       <div class="rule-actions">
-        ${rule.enabled ? `<button type="button" class="stop" data-stop="${rule.id}">Stop</button>` : `<button type="button" data-activate="${rule.id}">Activate</button>`}
-        <button type="button" data-rule="${rule.id}">Remove</button>
+        ${rule.enabled ? `<button type="button" class="stop" data-stop="${esc(rule.id)}">Stop</button>` : `<button type="button" data-activate="${esc(rule.id)}">Activate</button>`}
+        <button type="button" data-rule="${esc(rule.id)}">Remove</button>
       </div>
     </div>`;
   }).join("");

@@ -1,6 +1,15 @@
 import { sql } from "./db.js";
+import { isPreview } from "./guard.js";
+
+const previewStore = globalThis;
+
+function previewState() {
+  previewStore.priceAlertPreview ??= { address: "", rules: [], alerts: [], hot: {} };
+  return previewStore.priceAlertPreview;
+}
 
 export async function loadStore() {
+  if (isPreview()) return structuredClone(previewState());
   const state = await sql("select address, rules, hot from alert_state where id = $1", [1]);
   const alerts = await sql(
     "select id, rule_id, time_ms, ticker, message, value, threshold from alert_log order by time_ms asc",
@@ -23,6 +32,14 @@ export async function loadStore() {
 }
 
 export async function saveStore(address, rules, alerts, hot) {
+  if (isPreview()) {
+    const state = previewState();
+    state.address = address;
+    state.rules = structuredClone(rules);
+    state.alerts = structuredClone(alerts.slice(-200));
+    state.hot = structuredClone(hot || {});
+    return;
+  }
   await sql(
     `insert into alert_state (id, address, rules, hot)
      values ($1, $2, $3::jsonb, $4::jsonb)
