@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import json
 import os
@@ -44,7 +43,7 @@ async def load() -> dict[str, Any]:
         return await _pg_load()
     if _published():
         raise RuntimeError("DATABASE_URL is not set: declare the database in cursor-app.json and publish again")
-    return await asyncio.to_thread(_local_load)
+    return _local_load()
 
 
 async def save(
@@ -65,7 +64,7 @@ async def save(
         return
     if _published():
         raise RuntimeError("DATABASE_URL is not set: declare the database in cursor-app.json and publish again")
-    await asyncio.to_thread(_local_save, payload)
+    _local_save(payload)
 
 
 def _local_load() -> dict[str, Any]:
