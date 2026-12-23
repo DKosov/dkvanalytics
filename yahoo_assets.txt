@@ -1,0 +1,43 @@
+# Equities
+SPY
+QQQ
+EFA
+EEM
+VGK
+EWJ
+
+# Rates / govies
+TLT
+IEF
+SHY
+TIP
+^TNX
+
+# Credit
+LQD
+HYG
+EMB
+
+# Cash
+BIL
+SGOV
+
+# FX
+DX-Y.NYB
+EURUSD=X
+USDJPY=X
+
+# Commodities
+CL=F
+GC=F
+SI=F
+HG=F
+ZW=F
+
+# Real estate
+VNQ
+VNQI
+
+# Crypto
+BTC-USD
+ETH-USD

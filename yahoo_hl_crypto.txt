@@ -1,0 +1,12 @@
+# Top 10 Hyperliquid crypto perps by 24h notional, 2026-12-20.
+# Yahoo symbol, Hyperliquid coin, day notional USD.
+BTC-USD
+ETH-USD
+HYPE32196-USD
+SOL-USD
+ZEC-USD
+ENA-USD
+NEAR-USD
+INIT-USD
+XRP-USD
+XMR-USD

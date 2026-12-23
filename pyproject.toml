@@ -1,0 +1,3 @@
+[tool.mypy]
+# Strict settings live in mypy.ini.
+
