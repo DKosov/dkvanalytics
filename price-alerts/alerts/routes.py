@@ -37,9 +37,9 @@ async def read_body(request: Request) -> dict[str, Any]:
     return payload
 
 
-def loaded_engine():
+async def loaded_engine():
     engine = runtime.engine()
-    engine.load()
+    await engine.load()
     return engine
 
 
@@ -75,12 +75,12 @@ async def api_margin_get(address: str = "") -> dict[str, Any]:
 @router.post("/api/margin")
 async def api_margin_post(request: Request) -> dict[str, Any]:
     payload = await read_body(request)
-    engine = loaded_engine()
+    engine = await loaded_engine()
     try:
-        watched = engine.watch(str(payload.get("address") or ""))
+        watched = await engine.watch(str(payload.get("address") or ""))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    engine.save()
+    await engine.save()
     return await api_margin_get(watched)
 
 
@@ -101,7 +101,7 @@ async def api_stream() -> StreamingResponse:
 
 @router.get("/api/rules/export")
 async def api_export() -> Response:
-    engine = loaded_engine()
+    engine = await loaded_engine()
     data = json.dumps(engine.export_rules(), indent=2).encode("utf-8")
     return Response(
         content=data,
@@ -115,7 +115,7 @@ async def api_export() -> Response:
 
 @router.post("/api/stop")
 async def api_stop() -> dict[str, bool]:
-    loaded_engine().stop()
+    await (await loaded_engine()).stop()
     return {"ok": True}
 
 
@@ -123,8 +123,8 @@ async def api_stop() -> dict[str, bool]:
 async def api_activate() -> dict[str, bool]:
     await runtime.refresh(force=True)
     engine = runtime.engine()
-    engine.activate()
-    engine.save()
+    await engine.activate()
+    await engine.save()
     return {"ok": True}
 
 
@@ -134,9 +134,9 @@ async def api_import(request: Request) -> dict[str, Any]:
     await runtime.refresh()
     try:
         engine = runtime.engine()
-        imported = engine.import_rules(payload, replace=bool(payload.get("replace", True)))
+        imported = await engine.import_rules(payload, replace=bool(payload.get("replace", True)))
         engine.evaluate()
-        engine.save()
+        await engine.save()
     except (ValueError, KeyError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, "count": len(imported), "rules": [dict(rule) for rule in imported]}
@@ -144,9 +144,9 @@ async def api_import(request: Request) -> dict[str, Any]:
 
 @router.post("/api/rules/{rule_id}/stop")
 async def api_rule_stop(rule_id: str) -> dict[str, bool]:
-    engine = loaded_engine()
+    engine = await loaded_engine()
     try:
-        engine.stop(parse_rule_id(rule_id))
+        await engine.stop(parse_rule_id(rule_id))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="unknown rule") from exc
     return {"ok": True}
@@ -157,8 +157,8 @@ async def api_rule_activate(rule_id: str) -> dict[str, bool]:
     await runtime.refresh(force=True)
     try:
         engine = runtime.engine()
-        engine.activate(parse_rule_id(rule_id))
-        engine.save()
+        await engine.activate(parse_rule_id(rule_id))
+        await engine.save()
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="unknown rule") from exc
     return {"ok": True}
@@ -170,9 +170,9 @@ async def api_add_rule(request: Request) -> dict[str, Any]:
     await runtime.refresh()
     try:
         engine = runtime.engine()
-        rule = engine.add(payload)
+        rule = await engine.add(payload)
         engine.evaluate()
-        engine.save()
+        await engine.save()
     except (ValueError, KeyError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return dict(rule)
@@ -180,9 +180,9 @@ async def api_add_rule(request: Request) -> dict[str, Any]:
 
 @router.delete("/api/rules/{rule_id}")
 async def api_delete_rule(rule_id: str) -> dict[str, bool]:
-    engine = loaded_engine()
+    engine = await loaded_engine()
     try:
-        engine.remove(parse_rule_id(rule_id))
+        await engine.remove(parse_rule_id(rule_id))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="unknown rule") from exc
     return {"ok": True}

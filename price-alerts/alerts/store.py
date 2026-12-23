@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import os
@@ -36,17 +37,17 @@ def _database_url() -> str:
     return os.environ.get("DATABASE_URL", "").strip()
 
 
-def load() -> dict[str, Any]:
+async def load() -> dict[str, Any]:
     if is_preview():
         return copy.deepcopy(_preview_state)
     if _database_url():
-        return _pg_load()
+        return await _pg_load()
     if _published():
         raise RuntimeError("DATABASE_URL is not set: declare the database in cursor-app.json and publish again")
-    return _local_load()
+    return await asyncio.to_thread(_local_load)
 
 
-def save(
+async def save(
     address: str,
     rules: list[dict[str, Any]],
     alerts: list[dict[str, Any]],
@@ -60,11 +61,11 @@ def save(
         _preview_state["hot"] = copy.deepcopy(hot or {})
         return
     if _database_url():
-        _pg_save(payload)
+        await _pg_save(payload)
         return
     if _published():
         raise RuntimeError("DATABASE_URL is not set: declare the database in cursor-app.json and publish again")
-    _local_save(payload)
+    await asyncio.to_thread(_local_save, payload)
 
 
 def _local_load() -> dict[str, Any]:
@@ -86,22 +87,22 @@ def _local_save(payload: dict[str, Any]) -> None:
     tmp.replace(LOCAL_PATH)
 
 
-def _connect() -> Any:
+async def _connect() -> Any:
     import psycopg
 
     url = _database_url()
     if not url:
         raise RuntimeError("DATABASE_URL is not set")
-    return psycopg.connect(url, connect_timeout=8)
+    return await psycopg.AsyncConnection.connect(url, connect_timeout=8)
 
 
-def _ensure_schema(conn: Any) -> None:
-    with conn.cursor() as cur:
-        cur.execute(
+async def _ensure_schema(conn: Any) -> None:
+    async with conn.cursor() as cur:
+        await cur.execute(
             "create table if not exists schema_migrations (name text primary key, applied_at timestamptz not null default now())"
         )
-        cur.execute("select name from schema_migrations")
-        done = {row[0] for row in cur.fetchall()}
+        await cur.execute("select name from schema_migrations")
+        done = {row[0] for row in await cur.fetchall()}
         files = sorted(path for path in MIGRATIONS.glob("*.sql"))
         for path in files:
             if path.name in done:
@@ -109,32 +110,36 @@ def _ensure_schema(conn: Any) -> None:
             for statement in path.read_text().split(";"):
                 sql = statement.strip()
                 if sql:
-                    cur.execute(sql)
-            cur.execute("insert into schema_migrations (name) values (%s)", (path.name,))
-    conn.commit()
+                    await cur.execute(sql)
+            await cur.execute("insert into schema_migrations (name) values (%s)", (path.name,))
+    await conn.commit()
 
 
-def _pg_load() -> dict[str, Any]:
-    with _connect() as conn:
-        _ensure_schema(conn)
-        with conn.cursor() as cur:
-            cur.execute("select address, rules, hot from alert_state where id = 1")
-            row = cur.fetchone()
-            cur.execute(
+def _alerts_from_rows(rows: list[Any]) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": item[0],
+            "rule_id": item[1],
+            "time_ms": int(item[2]),
+            "ticker": item[3],
+            "message": item[4],
+            "value": float(item[5]),
+            "threshold": float(item[6]),
+        }
+        for item in rows
+    ]
+
+
+async def _pg_load() -> dict[str, Any]:
+    async with await _connect() as conn:
+        await _ensure_schema(conn)
+        async with conn.cursor() as cur:
+            await cur.execute("select address, rules, hot from alert_state where id = 1")
+            row = await cur.fetchone()
+            await cur.execute(
                 "select id, rule_id, time_ms, ticker, message, value, threshold from alert_log order by time_ms asc"
             )
-            alerts = [
-                {
-                    "id": item[0],
-                    "rule_id": item[1],
-                    "time_ms": int(item[2]),
-                    "ticker": item[3],
-                    "message": item[4],
-                    "value": float(item[5]),
-                    "threshold": float(item[6]),
-                }
-                for item in cur.fetchall()
-            ]
+            alerts = _alerts_from_rows(await cur.fetchall())
     if row is None:
         return {"address": "", "rules": [], "alerts": alerts, "hot": {}}
     rules = row[1]
@@ -151,11 +156,11 @@ def _pg_load() -> dict[str, Any]:
     }
 
 
-def _pg_save(payload: dict[str, Any]) -> None:
-    with _connect() as conn:
-        _ensure_schema(conn)
-        with conn.cursor() as cur:
-            cur.execute(
+async def _pg_save(payload: dict[str, Any]) -> None:
+    async with await _connect() as conn:
+        await _ensure_schema(conn)
+        async with conn.cursor() as cur:
+            await cur.execute(
                 """
                 insert into alert_state (id, address, rules, hot)
                 values (1, %s, %s::jsonb, %s::jsonb)
@@ -163,9 +168,9 @@ def _pg_save(payload: dict[str, Any]) -> None:
                 """,
                 (payload["address"], json.dumps(payload["rules"]), json.dumps(payload["hot"])),
             )
-            cur.execute("delete from alert_log")
+            await cur.execute("delete from alert_log")
             for alert in payload["alerts"]:
-                cur.execute(
+                await cur.execute(
                     """
                     insert into alert_log (id, rule_id, time_ms, ticker, message, value, threshold)
                     values (%s, %s, %s, %s, %s, %s, %s)
@@ -180,4 +185,4 @@ def _pg_save(payload: dict[str, Any]) -> None:
                         float(alert["threshold"]),
                     ),
                 )
-        conn.commit()
+        await conn.commit()
