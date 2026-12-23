@@ -52,8 +52,8 @@ class AlertEngine:
         self.address = ""
         self._hot: dict[str, bool] = {}
 
-    def load(self) -> None:
-        payload = load_store()
+    async def load(self) -> None:
+        payload = await load_store()
         self.rules = [_rule(row) for row in payload.get("rules") or []]
         raw_address = str(payload.get("address") or "")
         if raw_address:
@@ -67,8 +67,8 @@ class AlertEngine:
         raw_hot = payload.get("hot") or {}
         self._hot = {str(key): bool(value) for key, value in dict(raw_hot).items()}
 
-    def save(self) -> None:
-        save_store(
+    async def save(self) -> None:
+        await save_store(
             self.address,
             [dict(rule) for rule in self.rules],
             [dict(alert) for alert in self.alerts],
@@ -88,9 +88,9 @@ class AlertEngine:
             "alerts": self.alerts[-50:],
         }
 
-    def watch(self, address: str) -> str:
+    async def watch(self, address: str) -> str:
         self.address = normalize_address(address)
-        self.save()
+        await self.save()
         return self.address
 
     def watched_addresses(self) -> list[str]:
@@ -102,7 +102,7 @@ class AlertEngine:
                 found.append(address)
         return found
 
-    def add(self, payload: dict[str, Any]) -> Rule:
+    async def add(self, payload: dict[str, Any]) -> Rule:
         if len(self.rules) >= _MAX_RULES:
             raise ValueError("too many rules")
         rule = _rule(payload)
@@ -115,21 +115,21 @@ class AlertEngine:
                 raise ValueError(f"Unknown ticker: {rule['ticker']}")
             rule["ticker"] = key
         self.rules.append(rule)
-        self.save()
+        await self.save()
         return rule
 
-    def remove(self, rule_id: str) -> None:
+    async def remove(self, rule_id: str) -> None:
         before = len(self.rules)
         self.rules = [rule for rule in self.rules if rule["id"] != rule_id]
         if len(self.rules) == before:
             raise KeyError(rule_id)
         self._hot.pop(rule_id, None)
-        self.save()
+        await self.save()
 
     def export_rules(self) -> dict[str, Any]:
         return {"rules": [dict(rule) for rule in self.rules]}
 
-    def import_rules(self, payload: dict[str, Any], replace: bool = True) -> list[Rule]:
+    async def import_rules(self, payload: dict[str, Any], replace: bool = True) -> list[Rule]:
         rows = payload.get("rules")
         if not isinstance(rows, list):
             raise ValueError("import needs a rules list")
@@ -155,10 +155,10 @@ class AlertEngine:
             if len(self.rules) + len(imported) > _MAX_RULES:
                 raise ValueError("too many rules")
             self.rules.extend(imported)
-        self.save()
+        await self.save()
         return imported
 
-    def stop(self, rule_id: Optional[str] = None) -> None:
+    async def stop(self, rule_id: Optional[str] = None) -> None:
         found = False
         for rule in self.rules:
             if rule_id is None or rule["id"] == rule_id:
@@ -167,9 +167,9 @@ class AlertEngine:
                 found = True
         if rule_id is not None and not found:
             raise KeyError(rule_id)
-        self.save()
+        await self.save()
 
-    def activate(self, rule_id: Optional[str] = None) -> None:
+    async def activate(self, rule_id: Optional[str] = None) -> None:
         found = False
         for rule in self.rules:
             if rule_id is None or rule["id"] == rule_id:
@@ -179,7 +179,7 @@ class AlertEngine:
                 found = True
         if rule_id is not None and not found:
             raise KeyError(rule_id)
-        self.save()
+        await self.save()
 
     def evaluate(self) -> list[Alert]:
         fired: list[Alert] = []

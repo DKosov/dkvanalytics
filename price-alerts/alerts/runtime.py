@@ -37,7 +37,7 @@ class Runtime:
         async with self._lock:
             engine = self.engine()
             try:
-                engine.load()
+                await engine.load()
                 self.store_error = ""
             except Exception as exc:
                 self.store_error = str(exc)[:200] or "could not load saved alerts"
@@ -49,7 +49,7 @@ class Runtime:
                     await refresh_margins(self.margins, addresses)
                 if not self.store_error:
                     engine.evaluate()
-                    engine.save()
+                    await engine.save()
                 self._last_refresh = time.monotonic()
 
     def state(self) -> dict[str, Any]:
