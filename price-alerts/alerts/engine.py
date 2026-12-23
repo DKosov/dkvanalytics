@@ -51,7 +51,6 @@ class AlertEngine:
         self.alerts: list[Alert] = []
         self.address = ""
         self._hot: dict[str, bool] = {}
-        self.load()
 
     def load(self) -> None:
         payload = load_store()
