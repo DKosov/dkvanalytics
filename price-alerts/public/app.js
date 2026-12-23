@@ -439,7 +439,14 @@ syncKind();
 async function pullState() {
   try {
     const response = await fetch("/api/state");
-    const payload = await response.json();
+    const text = await response.text();
+    let payload;
+    try {
+      payload = JSON.parse(text);
+    } catch (err) {
+      showError(`Could not load prices (${response.status})`);
+      return;
+    }
     if (!response.ok) {
       showError(payload.error || "Could not load prices");
       return;
