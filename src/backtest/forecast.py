@@ -7,7 +7,7 @@ from typing import Any, Mapping, Optional, cast
 
 import pandas as pd
 
-from scripts.hl_lighter_spread import (
+from src.utils.spread import (
     FeeQuote,
     Role,
     arcus_fee_bps,

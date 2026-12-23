@@ -12,7 +12,7 @@ warnings.filterwarnings("ignore", category=Warning, module="urllib3")
 
 import pandas as pd
 
-from scripts.hl_lighter_spread import build_panel
+from src.utils.spread import build_panel
 from src.bars import MinuteBar
 from src.backtest.pairs import Pair
 from src.integrations.arcus.candles import PAGE_MINUTES as ARCUS_PAGE

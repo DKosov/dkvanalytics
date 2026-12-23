@@ -26,17 +26,19 @@ warnings.filterwarnings("ignore", category=Warning, module="urllib3")
 
 from scripts.hl_lighter_spread import (
     Client,
-    Role,
-    arcus_fee_bps,
-    best_scale_ladder,
-    build_panel,
     fetch_arcus_candles,
     fetch_arcus_funding,
     fetch_arcus_markets,
     fetch_hl_candles,
     fetch_hl_funding,
-    hl_fee_rate,
     hyperliquid_asset,
+)
+from src.utils.spread import (
+    Role,
+    arcus_fee_bps,
+    best_scale_ladder,
+    build_panel,
+    hl_fee_rate,
     print_funding_week,
     print_ladder,
     restrict_week,
