@@ -40,3 +40,7 @@ htmlcov/
 
 # Downloaded and generated market data
 data/
+
+# Hosted price-alert local state
+price-alerts/.data/
+price-alerts/.venv/
