@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, Response
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC = ROOT / "public"
-STATIC_NAMES = {"app.js", "style.css", "index.html", "format.js", "api.js"}
+STATIC_NAMES = {"app.js", "style.css", "index.html", "format.js", "api.js", "poll-worker.js"}
 
 
 def mount_pages(app: FastAPI) -> None:

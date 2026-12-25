@@ -159,15 +159,26 @@ function renderAlerts() {
 }
 
 function beep() {
-  const context = new (window.AudioContext || window.webkitAudioContext)();
-  const osc = context.createOscillator();
-  const gain = context.createGain();
-  osc.frequency.value = 880;
-  gain.gain.value = 0.35;
-  osc.connect(gain);
-  gain.connect(context.destination);
-  osc.start();
-  osc.stop(context.currentTime + 0.22);
+  try {
+    const context = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = context.createOscillator();
+    const gain = context.createGain();
+    osc.frequency.value = 880;
+    gain.gain.value = 0.35;
+    osc.connect(gain);
+    gain.connect(context.destination);
+    osc.start();
+    osc.stop(context.currentTime + 0.22);
+  } catch (err) {
+    // A background tab can refuse audio. The system notification still goes out.
+  }
+}
+
+function notify(title, body) {
+  if (window.Notification && Notification.permission === "granted") {
+    new Notification(title, { body });
+    lastNotifyMs = Date.now();
+  }
 }
 
 function ringingRules() {
@@ -193,9 +204,8 @@ function ringOnce(forceNotify) {
   banner.classList.remove("hidden");
   beep();
   const now = Date.now();
-  if ((forceNotify || now - lastNotifyMs > 10000) && window.Notification && Notification.permission === "granted") {
-    new Notification(`${rule.ticker} alert`, { body: rule.status });
-    lastNotifyMs = now;
+  if ((forceNotify && now - lastNotifyMs > 1000) || (!forceNotify && now - lastNotifyMs > 10000)) {
+    notify(`${rule.ticker} alert`, rule.status);
   }
 }
 
@@ -234,6 +244,10 @@ function applyState(next) {
   renderAlerts();
   const fresh = (next.alerts || []).filter((alert) => !seenAlerts.has(alert.id));
   fresh.forEach((alert) => seenAlerts.add(alert.id));
+  if (primed && fresh.length && document.hidden) {
+    const alert = fresh[fresh.length - 1];
+    notify(`${alert.ticker} alert`, alert.message);
+  }
   primed = true;
   syncRinging();
 }
@@ -377,7 +391,11 @@ form.addEventListener("submit", async (event) => {
 
 syncKind();
 
+let pulling = false;
+
 async function pullState() {
+  if (pulling) return;
+  pulling = true;
   try {
     const { response, payload } = await getJson("/api/state");
     if (!response.ok) {
@@ -389,8 +407,28 @@ async function pullState() {
     showError(err.message && err.message.startsWith("Could not load prices")
       ? err.message
       : "Could not load prices");
+  } finally {
+    pulling = false;
   }
 }
 
-pullState();
-setInterval(pullState, 2000);
+function startPolling() {
+  pullState();
+  try {
+    const worker = new Worker("/poll-worker.js");
+    worker.onmessage = () => {
+      pullState();
+    };
+    worker.onerror = () => {
+      worker.terminate();
+      setInterval(pullState, 2000);
+    };
+  } catch (err) {
+    setInterval(pullState, 2000);
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) pullState();
+  });
+}
+
+startPolling();
