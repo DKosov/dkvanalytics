@@ -158,16 +158,97 @@ function renderAlerts() {
   }).join("");
 }
 
-function beep() {
-  const context = new (window.AudioContext || window.webkitAudioContext)();
-  const osc = context.createOscillator();
-  const gain = context.createGain();
-  osc.frequency.value = 880;
-  gain.gain.value = 0.35;
-  osc.connect(gain);
-  gain.connect(context.destination);
-  osc.start();
-  osc.stop(context.currentTime + 0.22);
+let audioContext = null;
+let alertAudio = null;
+let audioUnlocked = false;
+let lastBeepMs = 0;
+
+function beepUrl() {
+  const sampleRate = 22050;
+  const samples = Math.floor(sampleRate * 0.22);
+  const bytes = new ArrayBuffer(44 + samples * 2);
+  const view = new DataView(bytes);
+  const write = (offset, text) => {
+    for (let i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i));
+  };
+  write(0, "RIFF");
+  view.setUint32(4, 36 + samples * 2, true);
+  write(8, "WAVE");
+  write(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  write(36, "data");
+  view.setUint32(40, samples * 2, true);
+  for (let i = 0; i < samples; i += 1) {
+    const sample = Math.sin((2 * Math.PI * 880 * i) / sampleRate) * 0.35 * 32767;
+    view.setInt16(44 + i * 2, sample, true);
+  }
+  return URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+}
+
+async function unlockAudio() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
+      audioContext = audioContext || new AudioCtx();
+      if (audioContext.state === "suspended") await audioContext.resume();
+    }
+    if (!alertAudio) {
+      alertAudio = new Audio(beepUrl());
+      alertAudio.preload = "auto";
+    }
+    alertAudio.muted = true;
+    await alertAudio.play();
+    alertAudio.pause();
+    alertAudio.currentTime = 0;
+    alertAudio.muted = false;
+    audioUnlocked = true;
+  } catch (err) {
+    audioUnlocked = false;
+  }
+}
+
+async function beep() {
+  const now = Date.now();
+  if (now - lastBeepMs < 400) return;
+  lastBeepMs = now;
+  try {
+    if (!alertAudio) alertAudio = new Audio(beepUrl());
+    if (audioContext && audioContext.state === "suspended") await audioContext.resume();
+    alertAudio.currentTime = 0;
+    await alertAudio.play();
+    return;
+  } catch (err) {
+    // Fall through to the oscillator if the audio element cannot play.
+  }
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    audioContext = audioContext || new AudioCtx();
+    if (audioContext.state === "suspended") await audioContext.resume();
+    const osc = audioContext.createOscillator();
+    const gain = audioContext.createGain();
+    osc.frequency.value = 880;
+    gain.gain.value = 0.35;
+    osc.connect(gain);
+    gain.connect(audioContext.destination);
+    osc.start();
+    osc.stop(audioContext.currentTime + 0.22);
+  } catch (err) {
+    // The browser still has to allow sound for this tab.
+  }
+}
+
+function notify(title, body) {
+  if (window.Notification && Notification.permission === "granted") {
+    new Notification(title, { body });
+    lastNotifyMs = Date.now();
+  }
 }
 
 function ringingRules() {
@@ -193,9 +274,8 @@ function ringOnce(forceNotify) {
   banner.classList.remove("hidden");
   beep();
   const now = Date.now();
-  if ((forceNotify || now - lastNotifyMs > 10000) && window.Notification && Notification.permission === "granted") {
-    new Notification(`${rule.ticker} alert`, { body: rule.status });
-    lastNotifyMs = now;
+  if ((forceNotify && now - lastNotifyMs > 1000) || (!forceNotify && now - lastNotifyMs > 10000)) {
+    notify(`${rule.ticker} alert`, rule.status);
   }
 }
 
@@ -234,6 +314,10 @@ function applyState(next) {
   renderAlerts();
   const fresh = (next.alerts || []).filter((alert) => !seenAlerts.has(alert.id));
   fresh.forEach((alert) => seenAlerts.add(alert.id));
+  if (primed && fresh.length && document.hidden) {
+    const alert = fresh[fresh.length - 1];
+    notify(`${alert.ticker} alert`, alert.message);
+  }
   primed = true;
   syncRinging();
 }
@@ -248,8 +332,12 @@ function syncKind() {
 kindEl.addEventListener("change", syncKind);
 tickerInput.addEventListener("input", renderBoard);
 document.getElementById("notify").addEventListener("click", async () => {
+  await unlockAudio();
   if (window.Notification) await Notification.requestPermission();
 });
+document.addEventListener("pointerdown", () => {
+  if (!audioUnlocked) unlockAudio();
+}, { once: true });
 
 rulesEl.addEventListener("click", async (event) => {
   const stop = event.target.closest("button[data-stop]");
@@ -377,7 +465,11 @@ form.addEventListener("submit", async (event) => {
 
 syncKind();
 
+let pulling = false;
+
 async function pullState() {
+  if (pulling) return;
+  pulling = true;
   try {
     const { response, payload } = await getJson("/api/state");
     if (!response.ok) {
@@ -389,8 +481,30 @@ async function pullState() {
     showError(err.message && err.message.startsWith("Could not load prices")
       ? err.message
       : "Could not load prices");
+  } finally {
+    pulling = false;
   }
 }
 
-pullState();
-setInterval(pullState, 2000);
+function startPolling() {
+  pullState();
+  try {
+    const worker = new Worker("/poll-worker.js");
+    worker.onmessage = () => {
+      pullState().then(() => {
+        if (document.hidden && ringingRules().length) beep();
+      });
+    };
+    worker.onerror = () => {
+      worker.terminate();
+      setInterval(pullState, 2000);
+    };
+  } catch (err) {
+    setInterval(pullState, 2000);
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) pullState();
+  });
+}
+
+startPolling();
