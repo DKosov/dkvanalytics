@@ -1,3 +1,6 @@
+# Holdout dashboard for the portfolio engine.
+# Fits Hawkes and cuckoo on train streams, then plots baseline vs calibrated quotes,
+# twist cancels, surge requotes, MtM, and cuckoo convergence.
 from pathlib import Path
 from typing import Dict, List
 
@@ -27,6 +30,7 @@ def collect_portfolio_trace(
     }
 
     t0 = stream[0].timestamp
+    # Record twist, PnL, POWER quotes, fills, and the two cancel types on every decision.
     for tk in stream:
         out = engine.on_tick(tk)
         if out is None:
@@ -43,6 +47,7 @@ def collect_portfolio_trace(
         trace["power_ask"].append(out.quotes["POWER"][1])
 
         # Фиксируем маркеры отмены ТОЛЬКО тогда, когда движок реально выполнил MASS_CANCEL_REPLACE
+        # Twist cancels and surge requotes are stored separately.
         if out.mode == "MASS_CANCEL_REPLACE" and out.cancel_reason == "TWIST":
             trace["cancels_twist"].append((t_rel, out.portfolio_twist))
         elif out.hawkes_surge:
@@ -91,6 +96,7 @@ def plot_full_dashboard(
         fontweight="bold",
     )
 
+    # Panel 1: POWER mid with baseline and calibrated bid/ask.
     # --- Панель 1: Сравнение базовых и откалиброванных котировок Bid/Ask на POWER ---
     ax1 = axes[0, 0]
     ts = opt_trace["ts"]
@@ -107,6 +113,7 @@ def plot_full_dashboard(
     ax1.set_ylabel("Цена POWER")
     ax1.legend(loc="upper left", fontsize=8.5)
 
+    # Panel 2: portfolio twist against the tau_crit that the engine actually used.
     # --- Панель 2: Кручение T_port(t), фактический порог tau_crit и реальные события отмен ---
     ax2 = axes[0, 1]
     ax2.plot(ts, opt_trace["t_port"], color="#d62728", lw=1.6, label="Портфельный перекрут T_port(t)")
@@ -134,6 +141,7 @@ def plot_full_dashboard(
     ax2.set_ylabel("Индекс перекрута T_port")
     ax2.legend(loc="upper left", fontsize=8.5)
 
+    # Panel 3: holdout MtM for baseline and calibrated engines, with fill markers.
     # --- Панель 3: Кривая MtM PnL на контрольной группе (Out-of-Sample) ---
     ax3 = axes[1, 0]
     ax3.plot(base_trace["ts"], base_trace["pnl"], color="#7f7f7f", ls="--", lw=1.8, label="Базовый движок (Out-of-Sample)")
@@ -147,6 +155,7 @@ def plot_full_dashboard(
     ax3.set_ylabel("PnL (у.е.)")
     ax3.legend(loc="upper left", fontsize=8.5)
 
+    # Panel 4: best train fitness by cuckoo generation.
     # --- Панель 4: Сходимость Алгоритма кукушки на обучающей выборке ---
     ax4 = axes[1, 1]
     gens = list(range(len(cuckoo_history)))
@@ -158,6 +167,7 @@ def plot_full_dashboard(
     ax4.legend(loc="lower right", fontsize=8.5)
 
     plt.tight_layout(rect=[0, 0.02, 1, 0.95])
+    # Write the PNG under output/. Show the figure only on an interactive backend.
     Path(output_file).parent.mkdir(parents=True, exist_ok=True)
     plt.savefig(output_file)
     print(f"\n[OK] Согласованный дашборд сохранён в файл: {output_file}")
@@ -172,6 +182,7 @@ if __name__ == "__main__":
 
     # 1. Обучающая выборка (длинные многофазные сессии по 750 тиков)
     train_streams = [generate_portfolio_stream(seed=100 + s, n_ticks=750) for s in range(6)]
+    # Holdout seed 999 is never used in the Hawkes fit or the cuckoo search.
     # 2. Невидимая контрольная сессия (Hold-Out Test)
     holdout_test_stream = generate_portfolio_stream(seed=999, n_ticks=750)
 

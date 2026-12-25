@@ -1,3 +1,6 @@
+# One-asset market maker on CME, ICE, and EEX.
+# Fair is the Monge line clamped to the venue micro range.
+# Twist mass-cancels. A Hawkes surge widens the spread and requotes.
 import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
@@ -63,6 +66,7 @@ class CrossVenueMongePants:
         self.current_ask: Optional[float] = None
 
     def _venue_anchor(self, tick: TickEvent) -> float:
+        # Default quote center is the venue micro. Weather is off unless requested.
         if self.p.use_weather_fair:
             return 0.7 * tick.micro_price + 0.3 * tick.weather_fair
         return tick.micro_price
@@ -73,10 +77,12 @@ class CrossVenueMongePants:
         prev_micro = self.last_micro.get(v, new_micro)
         jump = abs(new_micro - prev_micro)
 
+        # Update Hawkes from this venue's micro jump, then store the new book.
         lambdas, _ = self.hawkes.register_event(tick.timestamp, v, jump, self.p.r_base)
         self.books[v] = tick
         self.last_micro[v] = new_micro
 
+        # Wait until every venue has printed at least once.
         if len(self.books) < len(self.venues):
             self.last_intensities = dict(lambdas)
             return None
@@ -92,6 +98,7 @@ class CrossVenueMongePants:
             bk = self.books[vn]
             micros[vn] = bk.micro_price
             x[vn] = self._venue_anchor(bk)
+            # Radius grows with half-spread and Hawkes intensity.
             r[vn] = bk.half_spread * (1.0 + self.p.eta * (lambdas[vn] / self.hawkes.mu[vn]))
             w[vn] = lambdas[vn] / total_lam
 
@@ -102,6 +109,8 @@ class CrossVenueMongePants:
             for j in range(i + 1, n_v):
                 vi, vj = self.venues[i], self.venues[j]
                 imb = (lambdas[vi] - lambdas[vj]) / (lambdas[vi] + lambdas[vj] + 1e-9)
+                # Twist is book disagreement in half-spread units.
+                # Intensity imbalance only tilts that disagreement.
                 raw = (x[vi] - x[vj]) / self.p.r_base
                 tau_ij = raw * (1.0 + abs(math.tanh(self.p.kappa_lambda * imb)))
                 if abs(tau_ij) > max_twist:
@@ -109,6 +118,7 @@ class CrossVenueMongePants:
 
         max_surge = max(lambdas[vn] / self.hawkes.mu[vn] for vn in self.venues)
         hawkes_surge = max_surge > self.p.hawkes_surge_crit
+        # Our half-spread widens with twist, then again on a Hawkes surge.
         r_my = self.p.r_base * math.cosh(min(max_twist, 2.0))
         if hawkes_surge:
             r_my *= self.p.hawkes_surge_widen
@@ -124,6 +134,7 @@ class CrossVenueMongePants:
         extrapolation = b_slope * (r_my - r_bar)
         lead_venue = max(self.venues, key=lambda vn: lambdas[vn])
         lead_dir = x[lead_venue] - x_bar
+        # Drop a Monge step that points away from the lead venue.
         if extrapolation * lead_dir < 0:
             extrapolation = 0.0
 
@@ -131,6 +142,8 @@ class CrossVenueMongePants:
         min_micro = min(micros.values())
         max_micro = max(micros.values())
         weighted_micro = sum(w[vn] * micros[vn] for vn in self.venues)
+        # Keep fair inside the observed micro range.
+        # If Monge leaves that range, fall back to the intensity-weighted micro.
         if x_monge < min_micro or x_monge > max_micro:
             x_fair = weighted_micro
         else:
@@ -156,6 +169,7 @@ class CrossVenueMongePants:
             for vn in self.venues
         )
 
+        # Requote on init, twist cancel, surge, or a material fair/edge/intensity move.
         if need_init or cancel_reason is not None or hawkes_surge or fair_moved or edge_moved or lam_changed:
             self.current_fair = x_fair
             self.current_bid = new_bid
@@ -167,6 +181,8 @@ class CrossVenueMongePants:
         self.last_intensities = dict(lambdas)
 
         # 5. Чистый агрегированный внешний стакан (NBBO) для верхнего портфельного уровня
+        # External NBBO is the best bid and best ask across venues.
+        # A crossed NBBO is rebuilt around the weighted micro for the portfolio layer.
         ext_nbbo_bid = max(self.books[vn].bid_price for vn in self.venues)
         ext_nbbo_ask = min(self.books[vn].ask_price for vn in self.venues)
         if ext_nbbo_bid >= ext_nbbo_ask:

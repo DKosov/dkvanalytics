@@ -247,9 +247,10 @@ def main() -> None:
     )
     print()
     lighter = lighter_report(Client(), address, start_s, end_s, str(args.lighter_auth).strip())
-    if binance is not None and lighter is not None:
+    lighter_funding = None if lighter is None else lighter[0]
+    if binance is not None and lighter_funding is not None:
         print()
-        print_differences(binance, lighter)
+        print_differences(binance, lighter_funding)
 
 
 if __name__ == "__main__":

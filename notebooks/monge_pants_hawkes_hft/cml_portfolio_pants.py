@@ -1,3 +1,6 @@
+# Portfolio market maker on GAS, POWER, and COAL.
+# Quotes sit around mid, skewed by residual alpha versus the CML.
+# Passive fills require a through-print. Inventory is capped at 30000 notional.
 import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
@@ -77,6 +80,7 @@ class PortfolioCMLPants:
         return [sum(mat[i][j] * vec[j] for j in range(self.n)) for i in range(self.n)]
 
     def get_mtm_pnl(self) -> float:
+        # Cash plus inventory marked at the latest mids.
         pos_val = sum(
             self.inventory_units[a] * self.books[a].mid_price
             for a in self.assets if a in self.books
@@ -87,6 +91,7 @@ class PortfolioCMLPants:
         return self.inventory_units[asset] * self.books[asset].mid_price
 
     def _can_increase(self, asset: str, signed_clip_notional: float) -> bool:
+        # Refuse a fill that would push this asset through the notional cap.
         mid = self.books[asset].mid_price
         post = (self.inventory_units[asset] + signed_clip_notional / max(1e-6, mid)) * mid
         return abs(post) <= self.p.max_asset_notional + 1e-9
@@ -100,6 +105,7 @@ class PortfolioCMLPants:
             notional = self.inventory_units[asset] * mid
             if abs(notional) <= self.p.max_asset_notional:
                 continue
+            # Mid moved the mark through the cap, so flatten the excess at the touch.
             target_units = math.copysign(self.p.max_asset_notional / max(1e-6, mid), notional)
             delta_units = target_units - self.inventory_units[asset]
             # Flatten the excess at the touch: sell a long at bid, cover a short at ask.
@@ -119,6 +125,8 @@ class PortfolioCMLPants:
         mid = tick.mid_price
         clip_units = self.p.clip_notional / max(1e-6, mid)
 
+        # Buy only if the new ask trades through our old bid.
+        # The fill is booked at our stale quote, then marked to the new mid.
         if tick.ask_price <= old_b and self._can_increase(a, self.p.clip_notional):
             self.inventory_units[a] += clip_units
             self.cash -= clip_units * old_b
@@ -137,6 +145,7 @@ class PortfolioCMLPants:
         mid = tick.mid_price
         clip_units = self.p.clip_notional / max(1e-6, mid)
 
+        # If the new quote crosses the live book, take liquidity at the touch.
         if new_b >= tick.ask_price and self._can_increase(a, self.p.clip_notional):
             exec_px = tick.ask_price
             self.inventory_units[a] += clip_units
@@ -155,6 +164,7 @@ class PortfolioCMLPants:
         prev_m = self.prev_mid.get(a, mid)
         prev_mc = self.prev_micro.get(a, micro)
 
+        # Update covariance and Hawkes from this asset's mid move, then store the book.
         sigma = self.cov_est.update(tick.timestamp, a, mid)
         lambdas, _ = self.hawkes.register_event(
             tick.timestamp, a, abs(mid - prev_m), self.p.base_half_spread[a]
@@ -171,6 +181,7 @@ class PortfolioCMLPants:
 
         fills: List[str] = []
         self._enforce_inventory_cap(fills)
+        # Fill against the previous quotes before this tick's requote.
         if self.is_initialized:
             self._check_passive_touch_fills(tick, fills)
             self._enforce_inventory_cap(fills)
@@ -179,6 +190,7 @@ class PortfolioCMLPants:
         w_inv = [val / self.p.risk_capital for val in notional_vec]
 
         gross_w = sum(abs(x) for x in w_inv)
+        # Use inventory weights once the book is live; otherwise start equal-weight.
         if gross_w > 0.05:
             w_cml = w_inv
         else:
@@ -193,6 +205,7 @@ class PortfolioCMLPants:
                 if self.p.use_weather_fair
                 else bk.micro_price
             )
+            # Expected return is micro versus mid. Weather stays off by default.
             x_k[name] = (fair - bk.mid_price) / bk.mid_price
             r_base_rel[name] = self.p.base_half_spread[name] / bk.mid_price
 
@@ -212,6 +225,7 @@ class PortfolioCMLPants:
 
         alpha_res: Dict[str, float] = {}
         for name in self.assets:
+            # Residual alpha is the asset return minus the CML return at its risk.
             x_cml = self.p.r_f + cml_slope * r_k[name]
             alpha_res[name] = x_k[name] - x_cml
 
@@ -222,6 +236,7 @@ class PortfolioCMLPants:
                 ai, aj = self.assets[i], self.assets[j]
                 imb = (lambdas[ai] - lambdas[aj]) / (lambdas[ai] + lambdas[aj] + 1e-9)
                 denom = math.sqrt(max(r_base_rel[ai] * r_base_rel[aj], 1e-12))
+                # Portfolio twist is residual-alpha disagreement, tilted by intensity.
                 raw = (alpha_res[ai] - alpha_res[aj]) / denom
                 tau_ij = raw * (1.0 + abs(math.tanh(self.p.kappa_lambda * imb)))
                 if abs(tau_ij) > max_twist:
@@ -249,6 +264,7 @@ class PortfolioCMLPants:
                 * (1.0 + self.p.gamma_inv * inv_conc)
             )
 
+            # Center follows mid, lifted by residual alpha and cut by inventory risk.
             skew = self.p.kappa_alpha * alpha_res[name] - self.p.kappa_q * sigma_w_inv[i]
             center = bk.mid_price * (1.0 + skew)
 
@@ -256,6 +272,7 @@ class PortfolioCMLPants:
             new_a = round(center + half_s, 4)
             t_step = self.p.tick_sizes[name]
 
+            # Twist cancel and Hawkes surge both replace the quote immediately.
             if not self.is_initialized or cancel_reason is not None or hawkes_surge:
                 self.quotes[name] = (new_b, new_a)
                 updated_any = True
@@ -279,6 +296,7 @@ class PortfolioCMLPants:
         self.is_initialized = True
         self.last_intensities = dict(lambdas)
 
+        # After requoting, a crossed quote can take the live book.
         if updated_any:
             self._check_taker_cross_fills(tick, fills)
             self._enforce_inventory_cap(fills)

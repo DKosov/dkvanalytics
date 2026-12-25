@@ -1,3 +1,6 @@
+# Fit Hawkes by EM, then search portfolio quoting parameters with cuckoo search.
+# Fitness is MtM minus residual inventory, mass-cancel cost, and surge requote cost.
+# Train streams and holdout streams are separate.
 import math
 import random
 from dataclasses import dataclass
@@ -19,6 +22,7 @@ class HawkesCalibrationResult:
 
 def compute_spectral_radius(matrix: List[List[float]], max_iter: int = 60) -> float:
     """Вычисление доминирующего собственного значения (спектрального радиуса) степенным методом."""
+    # Power iteration on the branching matrix. rho < 1 keeps Hawkes stationary.
     n = len(matrix)
     if n == 0:
         return 0.0
@@ -70,6 +74,7 @@ class HawkesMLECalibrator:
             events: List[Tuple[float, int, float]] = []
             t0 = stream[0].timestamp
 
+            # Turn each tick into a marked event: time, asset index, jump-sized mark.
             for tk in stream:
                 a = tk.asset
                 if a not in self.idx:
@@ -107,6 +112,7 @@ class HawkesMLECalibrator:
         self, alpha: List[List[float]], beta: float, mean_marks: List[float]
     ) -> List[List[float]]:
         """Масштабирует матрицу alpha, если спектральный радиус G превышает порог max_rho."""
+        # If branching is too strong, shrink alpha until rho is back under the cap.
         rho = self._branching_spectral_radius(alpha, beta, mean_marks)
         if rho >= self.max_rho and rho > 1e-12:
             scale = (self.max_rho * 0.98) / rho
@@ -128,6 +134,7 @@ class HawkesMLECalibrator:
             if duration <= 0:
                 continue
 
+            # Point-process likelihood: log intensity at events, minus the integral.
             for t_curr, src, mark in events:
                 dt = max(0.0, t_curr - prev_t)
                 prev_t = t_curr
@@ -174,12 +181,15 @@ class HawkesMLECalibrator:
         best_alpha = [[1.0] * self.n for _ in range(self.n)]
         best_beta = beta_grid[0]
 
+        # Try a grid of decay rates. Keep the (mu, alpha, beta) with the best likelihood.
         for beta in beta_grid:
             mu = [3.0] * self.n
             alpha = [[1.2 if i == j else 0.9 for j in range(self.n)] for i in range(self.n)]
             alpha = self._enforce_stationarity(alpha, beta, mean_marks)
 
             for _ in range(em_steps):
+                # E-step attributes each event to baseline or a parent.
+                # M-step updates mu and alpha, then projects onto rho < max_rho.
                 # E-шаг и M-шаг (рекурсивное накопление ожидаемого числа потомков)
                 num_mu = [0.0] * self.n
                 num_alpha = [[0.0] * self.n for _ in range(self.n)]
@@ -276,6 +286,7 @@ class CuckooSearchCalibrator:
         self.step_scale = step_scale
         self.rng = random.Random(seed)
 
+        # Search only these four quoting parameters. Hawkes stays at the EM fit.
         self.param_names = ["eta", "kappa_alpha", "kappa_q", "tau_crit"]
         self.ranges = [bounds.eta, bounds.kappa_alpha, bounds.kappa_q, bounds.tau_crit]
 
@@ -289,6 +300,7 @@ class CuckooSearchCalibrator:
         new_vec = []
         for val, best_val, (low, high) in zip(current, best, self.ranges):
             span = high - low
+            # Levy flight: a heavy-tailed step away from the current nest.
             levy_jump = sample_levy_jump(scale=self.step_scale, alpha_tail=1.5, seed_rng=self.rng)
             direction = (val - best_val) if abs(val - best_val) > 1e-9 else span * 0.1
             new_vec.append(val + levy_jump * direction)
@@ -333,6 +345,7 @@ class CuckooSearchCalibrator:
                     surge_requotes += 1
 
             session_pnl = engine.get_mtm_pnl()
+            # Score = MtM - 25 bps residual notional - 0.15 per twist cancel - 0.03 per surge requote.
             # Штраф за остаточный нехеджированный номинал в конце сессии (25 bps от валового номинала)
             end_gross_notional = sum(
                 abs(engine.inventory_units[a] * engine.books[a].mid_price)
@@ -364,6 +377,8 @@ class CuckooSearchCalibrator:
             print(f"[Init]   Train Fitness = {best_score:+8.2f} | {self._format_vec(best_nest)}")
 
         for gen in range(1, max_generations + 1):
+            # Propose a Levy candidate, keep it if it beats a random nest,
+            # then abandon the worst nests and refill them from pairwise steps.
             i = self.rng.randrange(self.n_nests)
             candidate = self._levy_flight_step(nests[i], best_nest)
             cand_score = self.evaluate_streams(self.decode_params(candidate), train_streams)
@@ -406,6 +421,7 @@ if __name__ == "__main__":
     base_scales = {"GAS": 0.015, "POWER": 0.06, "COAL": 0.04}
 
     # Жёсткое разделение на обучающую выборку (Train) и контрольную группу (Hold-Out Test)
+    # Fit and search on seeds 100-105. Score the winner on unseen seeds 900-903.
     train_streams = [generate_portfolio_stream(seed=100 + s, n_ticks=600) for s in range(6)]
     holdout_streams = [generate_portfolio_stream(seed=900 + s, n_ticks=600) for s in range(4)]
 

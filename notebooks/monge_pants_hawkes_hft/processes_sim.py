@@ -1,3 +1,6 @@
+# Synthetic market data for the Monge-pants engines.
+# TickEvent is one book snapshot. Hawkes tracks self-exciting intensity.
+# The two generators build the cross-venue GAS stream and the GAS/POWER/COAL stream.
 import math
 import random
 from dataclasses import dataclass
@@ -6,6 +9,8 @@ from typing import Dict, List, Optional, Tuple
 
 @dataclass
 class TickEvent:
+    # One venue/asset book: bid, ask, sizes, and the hidden weather path.
+    # Engines ignore weather_fair unless use_weather_fair is turned on.
     timestamp: float
     venue: str
     asset: str
@@ -21,6 +26,7 @@ class TickEvent:
 
     @property
     def micro_price(self) -> float:
+        # Volume-weighted mid: more size on the bid pulls micro toward the ask.
         tot = self.bid_vol + self.ask_vol
         if tot <= 0:
             return self.mid_price
@@ -33,6 +39,8 @@ class TickEvent:
 
 class MultivariateHawkes:
     """Многомерный маркированный процесс Хоукса с O(1) рекурсивным обновлением."""
+    # Each event decays old excitation, then adds a jump-sized mark.
+    # Intensity is baseline mu plus cross-excitation from every node.
 
     def __init__(
         self,
@@ -53,6 +61,7 @@ class MultivariateHawkes:
         }
 
     def decay_to(self, ts: float) -> None:
+        # Exponentially forget excitation since the previous event.
         if self.last_ts is not None:
             dt = ts - self.last_ts
             if dt > 0:
@@ -66,6 +75,7 @@ class MultivariateHawkes:
         self, ts: float, source_node: str, price_jump: float, base_scale: float
     ) -> Tuple[Dict[str, float], float]:
         self.decay_to(ts)
+        # Larger price jumps raise the mark, so a shock excites intensity more.
         mark = 1.0 + (abs(price_jump) / max(1e-8, base_scale)) ** self.levy_gamma
         if source_node in self.R:
             for target in self.nodes:
@@ -84,6 +94,8 @@ class SynchronousEWMACovariance:
     Полная матричная EWMA-ковариация по синхронизированным по сетке времени доходностям
     (устраняет эффект Эппса и искусственную фиксацию корреляции).
     """
+    # Waits until every asset has a mid, then updates Sigma from aligned returns
+    # every 50 ms. This is the portfolio risk matrix used by the CML engine.
 
     def __init__(
         self,
@@ -143,6 +155,7 @@ def sample_levy_jump(
     scale: float = 0.02, alpha_tail: float = 1.5, seed_rng: Optional[random.Random] = None
 ) -> float:
     """Генерация скачка с тяжёлым хвостом Леви (метод Чамберса-Маллоуза-Стака)."""
+    # Heavy-tailed shock used on the lead venue or asset when weather jumps.
     rng = seed_rng or random
     u = rng.uniform(-0.5 * math.pi + 1e-4, 0.5 * math.pi - 1e-4)
     w = -math.log(max(1e-9, rng.random()))
@@ -161,6 +174,7 @@ def generate_cross_venue_stream(seed: int = 42, n_ticks: int = 900) -> List[Tick
     """
     rng = random.Random(seed)
     venues = ["CME", "ICE", "EEX"]
+    # EEX pulls fastest toward weather, ICE next, CME slowest.
     lead_order = {"EEX": 1.0, "ICE": 0.65, "CME": 0.40}  # Скорость реакции на метеоданные
     prices = {v: 10.00 for v in venues}
     base_spreads = {"CME": 0.015, "ICE": 0.020, "EEX": 0.025}
@@ -186,7 +200,7 @@ def generate_cross_venue_stream(seed: int = 42, n_ticks: int = 900) -> List[Tick
         dt = rng.expovariate(25.0 if is_shock_window else 8.0)
         t += max(0.001, dt)
 
-        # Лидирующая биржа тикает чаще в ударной фазе
+        # In a shock window EEX also prints more often than ICE or CME.
         if is_shock_window:
             v = rng.choices(venues, weights=[0.20, 0.30, 0.50], k=1)[0]
         else:
@@ -200,7 +214,7 @@ def generate_cross_venue_stream(seed: int = 42, n_ticks: int = 900) -> List[Tick
 
         prices[v] += pull * (weather_fair - prices[v]) + noise
 
-        # Расширение спреда и перекос объёма стакана при сильном движении
+        # Spread widens and book imbalance follows the gap to weather.
         dislocation = abs(weather_fair - prices[v])
         hs = base_spreads[v] * (1.0 + 6.0 * dislocation)
         imbalance = max(-0.8, min(0.8, (weather_fair - prices[v]) * 4.0))
@@ -230,6 +244,7 @@ def generate_portfolio_stream(seed: int = 7, n_ticks: int = 900) -> List[TickEve
     """
     rng = random.Random(seed)
     assets = ["GAS", "POWER", "COAL"]
+    # GAS reacts fastest to weather, POWER next, COAL slowest.
     lead_speed = {"GAS": 0.42, "POWER": 0.18, "COAL": 0.12}
     prices = {"GAS": 3.50, "POWER": 45.00, "COAL": 110.00}
     weather_fair = dict(prices)
@@ -256,6 +271,7 @@ def generate_portfolio_stream(seed: int = 7, n_ticks: int = 900) -> List[TickEve
         dt = rng.expovariate(22.0 if is_shock else 8.0)
         t += max(0.001, dt)
 
+        # Shock windows print GAS more often, then POWER, then COAL.
         if is_shock:
             a = rng.choices(assets, weights=[0.50, 0.30, 0.20], k=1)[0]
         else:

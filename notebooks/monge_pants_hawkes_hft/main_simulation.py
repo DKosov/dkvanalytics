@@ -1,3 +1,5 @@
+# Three 600-tick demos: cross-venue GAS, portfolio CML, then the unified hierarchy.
+# The unified demo feeds the portfolio engine the external GAS NBBO, not our quotes.
 from processes_sim import (
     TickEvent,
     generate_cross_venue_stream,
@@ -12,6 +14,7 @@ def run_cross_venue_demo() -> None:
     print("ЭТАП 1: КРОСС-БИРЖЕВЫЕ 'ШТАНЫ' И ПРЯМАЯ МОНЖА (GAS НА CME, ICE, EEX)")
     print("=" * 84)
 
+    # Replay GAS on three venues and count twist cancels versus surge requotes.
     engine = CrossVenueMongePants(CrossVenueParams(venues=["CME", "ICE", "EEX"]))
     stream = generate_cross_venue_stream(seed=42, n_ticks=600)
 
@@ -47,6 +50,7 @@ def run_portfolio_cml_demo() -> None:
     print("ЭТАП 2: ПОРТФЕЛЬНАЯ ЛИНИЯ РЫНКА КАПИТАЛА (CML) СО 'ШТАНАМИ' (GAS, POWER, COAL)")
     print("=" * 84)
 
+    # Replay the three-asset book and print fills, cancels, MtM, and ending inventory.
     portfolio_engine = PortfolioCMLPants(PortfolioCMLParams(assets=["GAS", "POWER", "COAL"]))
     stream = generate_portfolio_stream(seed=7, n_ticks=600)
 
@@ -86,6 +90,7 @@ def run_unified_hierarchical_demo() -> None:
     gas_cross_venue = CrossVenueMongePants(CrossVenueParams(venues=["CME", "ICE", "EEX"]))
     portfolio_engine = PortfolioCMLPants(PortfolioCMLParams(assets=["GAS", "POWER", "COAL"]))
 
+    # Seed POWER and COAL so the portfolio engine can start before GAS NBBO arrives.
     portfolio_engine.on_tick(TickEvent(0.001, "MAIN", "POWER", 44.94, 45.06, 400, 400, 45.00))
     portfolio_engine.on_tick(TickEvent(0.002, "MAIN", "COAL", 109.96, 110.04, 400, 400, 110.00))
 
@@ -97,6 +102,7 @@ def run_unified_hierarchical_demo() -> None:
         if cv_out is None:
             continue
 
+        # Pass the consolidated external book. weather_fair is NBBO mid, not our fair.
         nbbo_mid = 0.5 * (cv_out.ext_nbbo_bid + cv_out.ext_nbbo_ask)
         external_nbbo_gas = TickEvent(
             timestamp=tick.timestamp,
