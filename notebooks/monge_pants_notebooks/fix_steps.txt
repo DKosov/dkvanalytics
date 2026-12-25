@@ -1,0 +1,49 @@
+Monge-pants fix steps
+
+Weather fair is already disabled. Both engines quote from the other order books only.
+
+Current baseline after that change:
+- Cross-venue shock: EEX micro 10.2105, engine fair 9.9684
+- Portfolio max T_port 0.0065 against tau_crit 0.40
+- Mass cancels 0, fills 5, final PnL -4.7125
+- Streams are still 15 ticks
+
+These are the remaining fixes, in the order to do them.
+
+1. Repair the shock-time fair price.
+   On the EEX book jump, micro lifts to 10.2105 and the cross-venue fair value drops to 9.9684. Clamp or reject a Monge extrapolation that moves fair away from the venue micros, and keep fair inside the observed book range.
+
+2. Make the twist trigger reachable.
+   On the demo path T_port peaks near 0.0065 while tau_crit is 0.40, so mass-cancel never fires. Rescale the twist, or set the threshold from the simulated distribution, and confirm the demo actually cancels.
+
+3. Stop stale-quote pickoff.
+   Quotes stay put through the shock because tick_threshold is large relative to the half-spread. Requote when fair, book micro, or Hawkes intensity moves, then re-check fills.
+
+4. Fix the fill and inventory accounting.
+   Size-1 fills on a crossed book, contract inventory mixed with return covariance, and signed notionals divided by absolute notional all distort PnL. Use consistent units, and mark inventory in the same units as the risk term.
+
+5. Repair the portfolio quote update.
+   The current rule updates only when the bid moves by tick_threshold. Update when either side moves, and initialize quotes on the first complete book.
+
+6. Break the unified-demo loop.
+   The hierarchy feeds the portfolio engine its own bid/ask as the GAS book. Pass an aggregated external GAS book from the other venues.
+
+7. Replace the frozen covariance.
+   OnlineCovariance keeps correlation at 0.65. Estimate the full EWMA covariance from aligned returns.
+
+8. Make Hawkes calibration a real fit.
+   The current MLE is random search on 12 copies of a 15-tick stream. Use longer streams, include marks in the branching-ratio check, and enforce spectral radius < 1.
+
+9. Score calibration on a holdout.
+   Cuckoo currently optimizes and reports on the same toy generator, and fitness rewards fill count. Drop the activity bonus, keep inventory and cancel costs, and evaluate on streams the search never saw.
+
+10. Align the dashboard with the engine.
+    Plot the cancel markers only when cancels happen, show both baseline and calibrated quotes, and label the twist panel with the threshold that was actually used.
+
+11. Lengthen the simulation.
+    Fifteen ticks over 0.4 seconds cannot support Hawkes, CML, or a backtest. Generate a session long enough for intensities, covariance, and inventory to evolve.
+
+12. Tighten the docs and run path.
+    Point the README at notebooks/monge_pants_hawkes_hft, state what each score means, and keep the dashboard output out of the source folder or gitignore the PNG.
+
+Items 1-3 change the demo behavior. Items 4-9 make the PnL and calibration interpretable. Items 10-12 clean up reporting.

@@ -40,7 +40,12 @@ htmlcov/
 
 # Downloaded and generated market data
 data/
+output/
 
 # Hosted price-alert local state
 price-alerts/.data/
 price-alerts/.venv/
+
+# Monge-pants generated dashboards
+notebooks/monge_pants_hawkes_hft/*.png
+notebooks/monge_pants_hawkes_hft/output/

@@ -1,0 +1,61 @@
+Monge-pants fix steps after the rewrite
+
+All 11 steps below are now applied in notebooks/monge_pants_hawkes_hft.
+
+Post-fix baseline on the 600-tick demos:
+- Weather fair is off. Quotes ignore a +1 weather shift.
+- First weather jump: fair 10.0212 inside venue micros [9.9953, 10.0696]
+- Fair stayed inside the venue micro range on every cross-venue tick
+- Cross-venue twist cancels: 0 before the first shock, 250 over the session
+- Hawkes surge now widens and requotes; it does not mass-cancel
+- Portfolio: 77 fills, all passive fills had a market cross
+- Portfolio twist cancels: 0 before the first shock, 76 over the session
+- Peak notionals stayed inside the 30000 cap
+- Portfolio MtM PnL -459.00; last tick is no longer replayed
+- Unified demo passes NBBO mid, not our fair, as the GAS weather field
+- Cuckoo holdout fitness uses the same fill and inventory rules
+- Dashboard writes output/monge_pants_dashboard.png
+
+1. Correct the passive fill conditions.
+   Done. A bid fills only when tick.ask_price <= old_b. An ask fills only when
+   tick.bid_price >= old_a.
+
+2. Keep quoting from the other order books.
+   Done. use_weather_fair defaults to False in both engines.
+
+3. Clamp fair to the venue micro range.
+   Done. A Monge value outside [min micro, max micro] is replaced by the
+   intensity-weighted micro, then clamped to that range.
+
+4. Bring portfolio twist back to a usable scale.
+   Done. Portfolio twist uses residual-alpha disagreement versus the CML, with
+   intensity as a tilt. tau_crit is 0.90, above the quiet-path maximum on the
+   train and demo streams. Cross-venue tau_crit is 2.50. Cuckoo tau_crit
+   bounds are 0.90 to 3.00.
+
+5. Enforce the inventory cap after the fill and the mid move.
+   Done. Fills are refused if post-trade notional would exceed the cap. After
+   each mid update the engine flattens any mark-to-market excess at the bid
+   for a long and at the ask for a short.
+
+6. Stop replaying the last portfolio tick.
+   Done. The demo prints inventory from the last completed decision.
+
+7. Pass a clean external GAS book into the portfolio layer.
+   Done. The unified demo sends NBBO bid/ask and NBBO mid. A crossed NBBO is
+   rebuilt around the intensity-weighted micro.
+
+8. Separate twist cancels from Hawkes-surge cancels.
+   Done. Mass cancel fires only on twist. A Hawkes surge widens the spread
+   and requotes.
+
+9. Re-run portfolio PnL after the fill fix.
+   Done. See the post-fix baseline above.
+
+10. Re-score calibration on the corrected fill rules.
+    Done. Holdout fitness uses the restored engine, corrected fills, and the
+    inventory cap.
+
+11. Tighten the docs and run path.
+    Done. README names the current files and scores. Dashboard PNGs go to
+    output/ and are gitignored.

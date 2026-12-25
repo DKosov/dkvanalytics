@@ -1,0 +1,111 @@
+Monge-pants fix steps after the second look
+
+v2 is applied. Fair price, twist, inventory caps, weather-off quoting, and the
+honest through-print fill rule are in place. The remaining problem is
+profitability: the demo MtM is a pickoff score.
+
+Current baseline on the 600-tick demos:
+- Portfolio: 77 fills, 76 twist cancels, MtM -459.00
+- All 77 fills are on the wrong side of the contemporaneous mid
+- All 77 fills are worse than the new touch
+- Immediate mark of those fills is about -506
+- Mean fill vs new mid: 0.096; mean fill vs new touch: 0.053
+- 73 of 77 fills are COAL
+- COAL mean |mid move| 0.091 against mean quoted half-spread 0.052
+- 119 of 179 COAL ticks move more than the quoted half-spread
+- Fills disabled: MtM 0. The engine never earns a quiet spread fill
+- Cross-venue layer has no fill or PnL
+- Cuckoo holdout fitness still ranks parameters by this MtM
+- Cross-venue lead-lag on seed 42: EEX stays closest to weather after shocks;
+  CME lags; EEX-CME micro gap widens from 0.0190 to 0.0557
+
+Note
+The demo loses money because every fill is a stale-quote pickoff. The engine
+posts a bid and ask around the current mid. The next tick moves the book. If
+the new ask is at or below the old bid, the engine buys a full clip at the old
+bid. The sell side is the mirror. Only after that fill does it requote.
+
+There is no queue, no cancel latency, and no uninformed flow that lifts a
+resting quote in a stable book. The only fill path is a through-print, and a
+through-print is adverse by construction. Before the fill, those quotes were
+still passive: the old bid sat about 0.087 below the previous ask. After the
+jump, the fill price is about 0.096 through the new mid and 0.053 through the
+new touch.
+
+COAL carries the loss because its book jumps far enough, often enough. GAS and
+POWER jump less often through the quote, so they barely trade.
+
+Two other facts keep the score from being a profitability measure. With fills
+disabled, MtM is 0. The cross-venue layer has no fill or PnL at all. Cuckoo
+search then ranks parameters by this same MtM, so calibration is ranking
+pickoff severity.
+
+The fill clock has to change first. Until a through-print either cancels the
+old quote or executes at the new touch, wider spreads and a higher tau_crit
+only change how often the same pickoff happens. A usable market-making
+simulator also needs a benign fill path: a resting quote can trade when the
+book is stable, not only when the market has already jumped through it.
+
+After that clock is honest, the engine can be improved in this order: check
+the incoming book and cancel or requote before the fill test; pull or widen
+when the expected jump is larger than the half-spread; quote from the leading
+book or asset; score spread capture, adverse selection, and inventory mark
+separately.
+
+The fair-price, twist, and inventory-cap work is already doing its job as
+instrumentation. Profitability is blocked by the fill model and by quoting
+after the jump.
+
+These are the remaining fixes, in the order to do them.
+
+1. Change the fill clock.
+   A through-print currently fills the previous quote at the stale price, then
+   the engine requotes. Either cancel or requote before that fill can happen,
+   or execute a through-print at the new market touch. Confirm that a fill is
+   no longer automatically worse than the new touch.
+
+2. Add a benign fill path.
+   The simulator only fills when the market trades through the quote. Add a
+   quiet-book fill: a resting quote at or inside the touch can trade without
+   the mid jumping through it. Keep the through-print path as adverse flow.
+
+3. Check the incoming book before the fill test.
+   on_tick currently updates the book, fills against the old quotes, then
+   requotes. Move cancel and requote ahead of the fill check when the new
+   tick has already moved the book, the micro, or Hawkes intensity.
+
+4. Pull or widen when the expected jump exceeds the half-spread.
+   COAL jumps through a 0.04-0.05 half-spread on most ticks. Twist and Hawkes
+   surge currently react after the first print has already filled the stale
+   quote. Widen, pull, or skip quoting when recent jump size is larger than
+   the posted half-spread, especially on COAL.
+
+5. Quote from the leading book or asset.
+   Portfolio quotes are centered on the local mid. Cross-venue fair is an
+   intensity-weighted mix of CME, ICE, and EEX micros. Use the leading venue
+   or asset to move the quote before the slower book prints. On seed 42, EEX
+   catches the weather jump first and CME lags.
+
+6. Give the cross-venue layer a fill and PnL, or stop scoring it as a trader.
+   CrossVenueMongePants currently quotes and cancels, with no inventory and no
+   MtM. Either add the same fill clock and inventory rules used by the
+   portfolio engine, or keep it as a fair-price and NBBO layer only.
+
+7. Split the PnL score.
+   Report spread capture, adverse-selection mark, and inventory mark as
+   separate numbers. Keep raw MtM as a risk total. Do not treat a more
+   negative MtM after an honest fill rule as a quoting failure by itself.
+
+8. Recalibrate after the fill model changes.
+   Cuckoo fitness is MtM minus residual notional, mass-cancel cost, and surge
+   requote cost. After steps 1-3, rescore holdout fitness on the new fill
+   clock. Rank parameters on spread capture and adverse selection, not on
+   pickoff MtM alone.
+
+9. Re-run the demos, second look, and dashboard.
+   Confirm fill counts, fill side versus mid and touch, COAL share of fills,
+   MtM split, inventory, and the CME/ICE/EEX comparison. Update README scores
+   to match.
+
+Items 1-3 change what a fill means. Items 4-6 change how the engines quote
+around that fill. Items 7-9 make the new PnL readable and calibratable.

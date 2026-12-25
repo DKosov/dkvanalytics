@@ -1,3 +1,4 @@
+-r requirements.txt
 mypy>=1.13
-pandas-stubs==2.2.2.240807
+pandas-stubs==2.3.3.260113
 types-requests>=2.31
